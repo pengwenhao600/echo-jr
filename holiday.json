@@ -6,12 +6,23 @@
   "name": "圣诞节",
   "greeting": "圣诞快乐 🎄",
   "flakes": {
-    "count": 110,
-    "minSize": 1.6,
-    "maxSize": 6.5,
-    "speedMin": 30,
+    "count": 80,
+    "minSize": 3,
+    "maxSize": 8.5,
+    "speedMin": 35,
     "speedMax": 85,
     "wind": 8,
+    "sway": 12,
+    "shapes": {
+      "hex": 4,
+      "heart": 3,
+      "irregular": 3
+    },
+    "heartScale": 0.85,
+    "lineWidth": 1.1,
+    "opacity": 0.82,
+    "sizeBias": 1.8,
+    "dotBelow": 3.2,
     "colors": [
       "#4A9BEA",
       "#6DB8FF",
@@ -20,7 +31,8 @@
   },
   "pile": {
     "enabled": true,
-    "maxHeight": 13,
+    "maxHeight": 8,
+    "speed": 1.2,
     "color": "#E8F5FF",
     "edgeColor": "#B5DBFF"
   }
