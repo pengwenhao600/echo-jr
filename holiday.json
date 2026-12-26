@@ -1,7 +1,7 @@
 {
   "switch": "auto",
-  "from": "12-25",
-  "to": "12-25",
+  "from": "2026-12-25",
+  "to": "2027-02-06",
   "effect": "snow",
   "name": "圣诞节",
   "greeting": "圣诞快乐 🎄",
@@ -12,7 +12,11 @@
     "speedMin": 30,
     "speedMax": 85,
     "wind": 8,
-    "colors": ["#4A9BEA", "#6DB8FF", "#9DD2FF"]
+    "colors": [
+      "#4A9BEA",
+      "#6DB8FF",
+      "#9DD2FF"
+    ]
   },
   "pile": {
     "enabled": true,
