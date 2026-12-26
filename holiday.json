@@ -1,0 +1,23 @@
+{
+  "switch": "auto",
+  "from": "12-25",
+  "to": "12-25",
+  "effect": "snow",
+  "name": "圣诞节",
+  "greeting": "圣诞快乐 🎄",
+  "flakes": {
+    "count": 110,
+    "minSize": 1.6,
+    "maxSize": 6.5,
+    "speedMin": 30,
+    "speedMax": 85,
+    "wind": 8,
+    "colors": ["#4A9BEA", "#6DB8FF", "#9DD2FF"]
+  },
+  "pile": {
+    "enabled": true,
+    "maxHeight": 13,
+    "color": "#E8F5FF",
+    "edgeColor": "#B5DBFF"
+  }
+}
