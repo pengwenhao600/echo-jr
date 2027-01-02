@@ -124,6 +124,10 @@ fun SettingsSheet(ui: AppUiState, vm: AppViewModel) {
                 Row2("深色模式", null) {
                     EchoSwitch(ui.darkTheme, { vm.setDark(it) })
                 }
+                Divider()
+                Row2("背景流光", null) {
+                    EchoSwitch(ui.flowBg, { vm.setFlowBg(it) })
+                }
             }
             Group("节日效果") {
                 Row2("显示节日效果", null) {

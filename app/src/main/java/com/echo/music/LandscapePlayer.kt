@@ -167,13 +167,17 @@ fun LandscapePlayerScreen(ui: AppUiState, vm: AppViewModel) {
         ) {
             // ---------- 背景：和竖屏页完全一样（封面取色 + 重度模糊 + 遮罩） ----------
             Box(Modifier.fillMaxSize()) {
-                CoverArt(
-                    shown,
-                    Modifier.fillMaxSize()
-                        .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
-                        .blur(80.dp, BlurredEdgeTreatment.Unbounded),
-                    RectangleShape
-                )
+                if (ui.flowBg) {
+                    com.echo.music.ui.FlowBackground(shown.seed, Modifier.fillMaxSize())
+                } else {
+                    CoverArt(
+                        shown,
+                        Modifier.fillMaxSize()
+                            .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
+                            .blur(80.dp, BlurredEdgeTreatment.Unbounded),
+                        RectangleShape
+                    )
+                }
                 Box(Modifier.fillMaxSize().background(mix(Color.Black.copy(alpha = 0.4f), Color.White.copy(alpha = 0.66f), lf)))
                 Box(
                     Modifier.fillMaxSize().background(

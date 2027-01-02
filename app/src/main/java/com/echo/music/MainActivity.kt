@@ -69,6 +69,8 @@ import com.echo.music.holiday.sweepSnow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +84,9 @@ import com.echo.music.ui.EchoTheme
 import com.echo.music.ui.LocalEcho
 import com.echo.music.ui.Palette
 import com.echo.music.ui.Springs
+import com.echo.music.ui.minimalFade
+import com.echo.music.ui.rememberMinimalChrome
+import com.echo.music.ui.trackMinimalTouch
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
@@ -175,6 +180,14 @@ fun EchoApp(vm: AppViewModel) {
     LaunchedEffect(ui.detail) { if (ui.detail != null) lastDetail = ui.detail }
     val shownDetail = ui.detail ?: lastDetail
 
+    // 极简模式：在播放页（竖屏）、开着极简模式、没有别的浮层盖着 → 才计时；手一抬起数 6 秒，歌词以外的东西（包括底栏胶囊）慢慢淡掉
+    val minimalOnPlayer = ui.minimalMode && ui.currentScreen == Screen.Player && ui.currentTrack != null && !landscapeOn
+    val minimalChrome = rememberMinimalChrome(minimalOnPlayer && !overlayOpen)
+
+    // 播放页的「更多选项」半屏面板开着 = minimalChrome.hold（PlayerScreen 设置）：底栏胶囊淡出，面板才能一直盖到屏幕底部
+    val sheetShown = (minimalChrome.hold || minimalChrome.sheetUp) && ui.currentScreen == Screen.Player
+    val sheetAlpha by androidx.compose.animation.core.animateFloatAsState(if (sheetShown) 0f else 1f, androidx.compose.animation.core.tween(if (sheetShown) 120 else 220), label = "sheetBar")
+
     val lightBars = !e.dark
     val view = LocalView.current
     SideEffect {
@@ -187,7 +200,7 @@ fun EchoApp(vm: AppViewModel) {
 
     val barShape = remember { BarShape() }
     CompositionLocalProvider(LocalSnow provides snow) {
-    Box(Modifier.fillMaxSize().background(e.bg)) {
+    Box(Modifier.fillMaxSize().background(e.bg).trackMinimalTouch(minimalChrome)) {
         Box(Modifier.fillMaxSize().then(if (dialogLive) Modifier.hazeSource(dialogHaze) else Modifier)) {
             BoxWithConstraints(Modifier.fillMaxSize().sweepSnow(if (overlayOpen) null else snow)) {
                 // 背景色必须录进采样层（background 放在 layerBackdrop 之后）：采样层是透明的话，模糊出来的玻璃也是半透明的，
@@ -211,7 +224,7 @@ fun EchoApp(vm: AppViewModel) {
                             Screen.Player ->
                                 if (ui.currentTrack != null) {
                                     if (landscapeOn) LandscapePlayerScreen(ui, vm)
-                                    else PlayerScreen(ui, vm, playerReserve)
+                                    else PlayerScreen(ui, vm, playerReserve, minimalChrome)
                                 } else Box(Modifier.fillMaxSize())
                           }
                         }
@@ -260,20 +273,34 @@ fun EchoApp(vm: AppViewModel) {
                         selected = ui.currentScreen,
                         backdrop = barBackdrop,
                         onSelect = { vm.navigate(it) },
-                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
+                            .graphicsLayer { alpha = sheetAlpha }
+                            .then(if (sheetShown) Modifier.pointerInput(Unit) {
+                                // 播放页的「更多选项」面板开着时，底栏先淡出并且不接收点击
+                                awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
+                            } else Modifier)
+                            .minimalFade(minimalChrome, minimalOnPlayer),
                         onBounds = { barBounds = it },
                         shape = barShape,
                     )
                 }
-                if (snow != null && !landscapeOn) SnowPile(snow, barShape)
+                if (snow != null && !landscapeOn) {
+                    // 胶囊上的积雪跟着胶囊一起淡出（极简模式）
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = sheetAlpha * (if (minimalOnPlayer) minimalChrome.alpha.value else 1f) }) {
+                        SnowPile(snow, barShape)
+                    }
+                }
 
                 SideDrawer(ui, vm)
                 SettingsSheet(ui, vm)
                 LocalImportSheet(ui, vm)
                 AddToPlaylistSheet(ui, vm)
                 NewPlaylistDialog(ui, vm)
+                CoverMenuHost(ui, vm)
             }
         }
+
+        ui.playError?.let { PlayErrorDialog(it) { vm.closePlayError() } }
 
         ImportLinkDialog(
             open = ui.importDialogOpen,

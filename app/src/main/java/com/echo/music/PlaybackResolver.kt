@@ -14,7 +14,24 @@ object PlaybackResolver {
     class ResolveException(msg: String) : IOException(msg)
 
     private val cache = ConcurrentHashMap<String, Pair<String, Long>>()
+    // Media3 只把 Uri 交给 ResolvingDataSource。保留创建该 MediaItem 时的原始 Track，
+    // 才能像参考 APK 的 getMediaSource(item, quality) 一样把完整 musicInfo 传给脚本。
+    private val tracksByUri = ConcurrentHashMap<String, Track>()
     private const val TTL = 10 * 60_000L
+    private const val MAX_REGISTERED_TRACKS = 2_000
+
+    fun register(track: Track): String {
+        val uri = track.url
+        if (uri.startsWith("echo://", ignoreCase = true)) {
+            tracksByUri[uri] = track
+            cache.remove(uri)
+            if (tracksByUri.size > MAX_REGISTERED_TRACKS) {
+                val keep = tracksByUri.keys.take(tracksByUri.size - MAX_REGISTERED_TRACKS)
+                keep.forEach { tracksByUri.remove(it) }
+            }
+        }
+        return uri
+    }
 
     /** 旧版本存下来的 echo://ne/、echo://qq/ 地址，对应现在的 wy / tx */
     private fun platKey(host: String): String = when (host) { "ne" -> "wy"; "qq" -> "tx"; else -> host }
@@ -32,7 +49,8 @@ object PlaybackResolver {
         cache[key]?.let { (u, t) -> if (System.currentTimeMillis() - t < TTL) return u }
         val (plat, id) = legacyId(uri)?.let { "wy" to it }
             ?: ((uri.host ?: throw ResolveException("无效地址")).let { platKey(it) } to (uri.lastPathSegment ?: throw ResolveException("无效地址")))
-        val probe = Track(
+        val registered = tracksByUri[key]
+        val probe = registered?.takeIf { it.plat == plat && it.platId == id } ?: Track(
             id = "$plat:$id", title = "", artist = "", url = uri.toString(),
             seed = androidx.compose.ui.graphics.Color.Gray, plat = plat, platId = id,
         )
@@ -48,12 +66,17 @@ object PlaybackResolver {
             try { return LxManager.resolve(probe) }
             catch (e: LxException) { scriptError = e.message ?: "音源脚本没有返回播放地址" }
             catch (e: Exception) { scriptError = e.message ?: "解析播放地址失败" }
+            if (!builtin && plat != "kw" && probe.title.isNotBlank()) KwFallback.resolve(probe)?.let { return it }
             if (!builtin) throw ResolveException(scriptError ?: "解析播放地址失败")      // 没有平台链接可退：直接报脚本这边的原因
         }
-        try { return BuiltinPlay.resolve(plat, id) }
+        try { return PlayProbe.check(BuiltinPlay.resolve(plat, id)) }
         catch (e: ResolveException) {
+            if (probe.title.isNotBlank()) KwFallback.resolve(probe)?.let { return it }
             throw if (scriptError != null) ResolveException("${e.message}（音源脚本：$scriptError）") else e
         }
-        catch (e: Exception) { throw ResolveException(e.message ?: "解析播放地址失败") }
+        catch (e: Exception) {
+            if (probe.title.isNotBlank()) KwFallback.resolve(probe)?.let { return it }
+            throw ResolveException(e.message ?: "解析播放地址失败")
+        }
     }
 }

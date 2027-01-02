@@ -88,10 +88,6 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
     var query by rememberSaveable { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
 
-    // 离开搜索页时，把当前的搜索词记进历史；回来时历史还在（存在 ViewModel + 磁盘里）
-    val latestQuery by rememberUpdatedState(query)
-    DisposableEffect(Unit) { onDispose { vm.recordSearch(latestQuery) } }
-
     // 搜索历史的选择状态：长按某条进入，可以单选/多选后删除
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(setOf<String>()) }
@@ -113,13 +109,24 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
             ui.sources.any { it.enabled && (it.kind == SourceKind.Api || it.kind == SourceKind.Page) && it.searchTemplate != null }
     }
 
-    // 输入停顿 0.5 秒后，在线搜索：能用的平台（网易云 / QQ音乐 混合）+ 已打开的链接来源
-    LaunchedEffect(query, ui.sources, ui.scripts) {
+    // 输入停顿 0.5 秒后，在线搜索：能用的平台（网易云 / QQ音乐 混合）+ 已打开的链接来源。
+    // instant = 点了「搜索历史」里的词 / 按了键盘上的搜索键：不用等 0.5 秒，马上搜
+    var instant by remember { mutableStateOf(false) }
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(query, tick, ui.sources, ui.scripts) {
         if (query.isBlank()) { vm.searchOnline(""); return@LaunchedEffect }
-        if (vm.hasResultsFor(query)) return@LaunchedEffect      // 切页回来：结果还在，不重新搜
+        if (vm.hasResultsFor(query)) { instant = false; return@LaunchedEffect }      // 切页回来：结果还在，不重新搜
         vm.clearOnlineResults()      // 搜索词一变，上一次的在线结果立刻消失
-        delay(500)
+        if (!instant) delay(500)
+        instant = false
         vm.searchOnline(query)
+    }
+    // 搜索历史和搜索结果是两套东西：点历史 = 把这个词填进搜索框并马上搜；历史只在搜索框为空时显示，不会和结果混在一起
+    fun searchNow(text: String) {
+        instant = true
+        tick++
+        query = text
+        focusManager.clearFocus()
     }
 
     val local = remember(query, ui.pool, ui.sources) {
@@ -136,6 +143,11 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
         local.filter { it.id !in ids } + online
     }
     val curId = ui.currentTrack?.id
+
+    // 离开搜索页时，把当前的搜索词记进历史（只记搜得到结果的词，不会留下打到一半的词）；回来时历史还在（存在 ViewModel + 磁盘里）
+    val latestQuery by rememberUpdatedState(query)
+    val latestHasHits by rememberUpdatedState(results.isNotEmpty())
+    DisposableEffect(Unit) { onDispose { if (latestHasHits) vm.recordSearch(latestQuery) } }
 
     // ---------- 液态玻璃搜索框（Kyant0/AndroidLiquidGlass，和底栏同一个库） ----------
     // 结果列表录进采样层（带不透明底色），搜索框/标题/开关浮在列表上方：列表往上滑时会从玻璃下面穿过去，透镜折射 + 模糊都是真的
@@ -175,7 +187,7 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
                                 text = h, selecting = selecting, checked = h in picked, modifier = Modifier.animateItem(),
                                 onClick = {
                                     if (selecting) picked = if (h in picked) picked - h else picked + h
-                                    else query = h
+                                    else searchNow(h)
                                 },
                                 onLongClick = {
                                     if (!selecting) { selecting = true; picked = setOf(h) }
@@ -197,7 +209,10 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
                             track = t, isCurrent = t.id == curId, isPlaying = ui.isPlaying,
                             favorite = t.id in ui.favorites,
                             onPlay = { vm.play(results, t); vm.onSearchPlay(t, query) }, onFavorite = { vm.toggleFavorite(t.id) },
-                            modifier = Modifier.animateItem()
+                            modifier = Modifier.animateItem(),
+                            // 链接来源显示来源名字，平台搜索显示平台名
+                            badge = ui.sources.firstOrNull { it.id == t.sourceId }?.name?.takeIf { t.plat == null }
+                                ?: LxPlat.labels[t.plat]
                         )
                     }
                     if (results.isEmpty() && !ui.onlineBusy && !canSearch) {
@@ -254,7 +269,7 @@ fun SearchScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
                 BasicTextField(
                     value = query, onValueChange = { query = it.replace("\n", "") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { vm.recordSearch(query); focusManager.clearFocus() }),
+                    keyboardActions = KeyboardActions(onSearch = { vm.recordSearch(query); searchNow(query) }),
                     textStyle = TextStyle(color = e.text, fontSize = 16.sp),
                     cursorBrush = SolidColor(e.accent),
                     modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },

@@ -52,6 +52,37 @@ object Catalog {
         when (plat) {
             "wy" -> wySearch(q, onPage)
             "tx" -> txSearch(q, onPage)
+            "kw" -> kwSearch(q, onPage)
+        }
+    }
+
+    private fun kwSearch(q: String, onPage: (List<Track>) -> Unit) {
+        val seen = HashSet<String>()
+        for (pn in 0 until 20) {
+            val body = LinkImporter.fetch("http://search.kuwo.cn/r.s?client=kt&all=${enc(q)}&pn=$pn&rn=30&uid=794762570" +
+                "&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012" +
+                "&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1").body ?: return
+            val page = objs(JSONObject(body).optJSONArray("abslist")).mapNotNull { o ->
+                val rid = o.optString("MUSICRID").removePrefix("MUSIC_")
+                if (rid.isBlank() || !seen.add(rid)) return@mapNotNull null
+                val pic = o.optString("web_albumpic_short")
+                Track(
+                    id = "kw:$rid",
+                    title = o.optString("SONGNAME").replace("&nbsp;", " ").ifBlank { "歌曲" },
+                    artist = o.optString("ARTIST").replace("&nbsp;", " ").replace("&", " / ").ifBlank { "未知歌手" },
+                    url = "echo://kw/$rid",
+                    seed = hue(rid),
+                    imported = true,
+                    coverUrl = pic.takeIf { it.isNotBlank() }?.let { "https://img4.kuwo.cn/star/albumcover/500/" + it.replace(Regex("^\\d+/"), "") },
+                    lyricsLoaded = false,
+                    plat = "kw", platId = rid,
+                    durationMs = o.optString("DURATION").toLongOrNull()?.times(1000L) ?: 0L,
+                    albumName = o.optString("ALBUM").replace("&nbsp;", " "),
+                    albumId = o.optString("ALBUMID").ifBlank { null },
+                )
+            }
+            if (page.isEmpty()) return
+            onPage(page)
         }
     }
 
@@ -73,7 +104,15 @@ object Catalog {
 
     internal fun wyLyricJson(id: Long): JSONObject = wyJson("https://music.163.com/api/song/lyric?id=$id&lv=1&kv=1&tv=-1&rv=1&yv=1")
 
-    fun wyTrack(id: Long, name: String, artist: String, pic: String?) = Track(
+    fun wyTrack(
+        id: Long,
+        name: String,
+        artist: String,
+        pic: String?,
+        albumName: String = "",
+        albumId: String? = null,
+        durationMs: Long = 0L,
+    ) = Track(
         id = "ne:$id",
         title = name.ifBlank { "歌曲 $id" },
         artist = artist.ifBlank { "未知歌手" },
@@ -83,14 +122,21 @@ object Catalog {
         coverUrl = pic?.takeIf { it.startsWith("http") }?.let { "$it?param=512y512" },
         lyricsLoaded = false,
         plat = "wy", platId = id.toString(),
+        durationMs = durationMs,
+        albumName = albumName,
+        albumId = albumId,
     )
 
     private fun wyParse(arr: JSONArray): List<Track> = objs(arr).mapNotNull { o ->
         val id = o.optLong("id")
         if (id <= 0) return@mapNotNull null
-        val pic = (o.optJSONObject("album") ?: o.optJSONObject("al"))?.optString("picUrl")
+        val album = o.optJSONObject("album") ?: o.optJSONObject("al")
+        val pic = album?.optString("picUrl")
         val artist = names(o.optJSONArray("artists") ?: o.optJSONArray("ar"))
-        wyTrack(id, o.optString("name"), artist, pic)
+        val albumName = album?.optString("name").orEmpty()
+        val albumId = album?.optLong("id", 0L)?.takeIf { it > 0L }?.toString()
+        val durationMs = o.optLong("dt", o.optLong("duration", 0L)).coerceAtLeast(0L)
+        wyTrack(id, o.optString("name"), artist, pic, albumName, albumId, durationMs)
     }
 
     internal fun wySongs(ids: List<String>): List<Track> {
@@ -168,7 +214,17 @@ object Catalog {
 
     private fun cookieHeader(): Map<String, String> = Cookies.get().takeIf { it.isNotBlank() }?.let { mapOf("Cookie" to it) } ?: emptyMap()
 
-    private fun txTrack(mid: String, name: String, artist: String, albumMid: String?) = Track(
+    private fun txTrack(
+        mid: String,
+        name: String,
+        artist: String,
+        albumMid: String?,
+        albumName: String = "",
+        albumId: String? = albumMid,
+        durationMs: Long = 0L,
+        lxMeta: Map<String, String> = emptyMap(),
+        lxHashes: Map<String, String> = emptyMap(),
+    ) = Track(
         id = "qq:$mid",
         title = name.ifBlank { "歌曲" },
         artist = artist.ifBlank { "未知歌手" },
@@ -178,14 +234,62 @@ object Catalog {
         coverUrl = albumMid?.takeIf { it.length >= 10 }?.let { "https://y.gtimg.cn/music/photo_new/T002R500x500M000$it.jpg" },
         lyricsLoaded = false,
         plat = "tx", platId = mid,
+        durationMs = durationMs,
+        albumName = albumName,
+        albumId = albumId,
+        albumMid = albumMid,
+        lxMeta = lxMeta,
+        lxHashes = lxHashes,
     )
+
+    private fun parseTxDurationMs(o: JSONObject): Long {
+        val raw = o.opt("interval") ?: o.opt("duration")
+        return when (raw) {
+            is Number -> raw.toLong().let { if (it > 10_000L) it else it * 1_000L }
+            is String -> {
+                val value = raw.trim()
+                if (value.contains(":")) {
+                    val bits = value.split(":").mapNotNull { it.toLongOrNull() }
+                    if (bits.size == 2) (bits[0] * 60L + bits[1]) * 1_000L else 0L
+                } else value.toLongOrNull()?.let { if (it > 10_000L) it else it * 1_000L } ?: 0L
+            }
+            else -> 0L
+        }.coerceAtLeast(0L)
+    }
 
     internal fun txParse(o: JSONObject): Track? {
         val mid = o.optString("songmid").ifBlank { o.optString("mid") }
         if (mid.isBlank()) return null
         val name = o.optString("songname").ifBlank { o.optString("name") }.ifBlank { o.optString("title") }
-        val alb = o.optString("albummid").ifBlank { o.optJSONObject("album")?.optString("mid").orEmpty() }
-        return txTrack(mid, name, names(o.optJSONArray("singer")), alb)
+        val album = o.optJSONObject("album")
+        val alb = o.optString("albummid").ifBlank { album?.optString("mid").orEmpty() }
+        val albumName = o.optString("albumname").ifBlank { album?.optString("name").orEmpty() }
+        val albumId = o.optString("albumid").ifBlank { album?.optString("id").orEmpty() }
+        val file = o.optJSONObject("file")
+        val strMediaMid = o.optString("strMediaMid")
+            .ifBlank { file?.optString("media_mid").orEmpty() }
+        val songId = o.optString("songid").ifBlank { o.optString("id") }
+        val contentId = o.optString("contentid").ifBlank { o.optString("contentId") }
+        val copyrightId = o.optString("copyrightid").ifBlank { o.optString("copyrightId") }
+        val extras = buildMap {
+            if (strMediaMid.isNotBlank()) {
+                put("strMediaMid", strMediaMid)
+                put("mediaMid", strMediaMid)
+            }
+            if (alb.isNotBlank()) put("albumMid", alb)
+            if (songId.isNotBlank()) put("songId", songId)
+            if (contentId.isNotBlank()) put("contentId", contentId)
+            if (copyrightId.isNotBlank()) put("copyrightId", copyrightId)
+            o.optString("hash").takeIf { it.isNotBlank() }?.let { put("hash", it) }
+            o.optString("mixSongId").takeIf { it.isNotBlank() }?.let { put("mixSongId", it) }
+            o.optString("lrcUrl").takeIf { it.isNotBlank() }?.let { put("lrcUrl", it) }
+        }
+        val hashes = o.optJSONObject("hashes")?.let { hashJson ->
+            buildMap { hashJson.keys().forEach { key -> hashJson.optString(key).takeIf { it.isNotBlank() }?.let { put(key, it) } } }
+        } ?: emptyMap()
+        val numericId = o.optLong("id", 0L).takeIf { it > 0L }?.toString()
+        val completeExtras = if (numericId != null) extras + ("numericId" to numericId) else extras
+        return txTrack(mid, name, names(o.optJSONArray("singer")), alb, albumName, albumId.ifBlank { null }, parseTxDurationMs(o), completeExtras, hashes)
     }
 
     private fun txPage(q: String, offset: Int, modern: Boolean): SearchPage {

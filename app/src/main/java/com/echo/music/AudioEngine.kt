@@ -14,6 +14,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,10 +47,10 @@ class AudioEngine(context: Context) {
     init { LxManager.init(context) }
 
     private val http = DefaultHttpDataSource.Factory()
-        .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+        .setUserAgent(PlayProbe.UA)
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15_000)
-        .setReadTimeoutMs(20_000)
+        .setConnectTimeoutMs(8_000)
+        .setReadTimeoutMs(10_000)
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(
@@ -61,7 +63,13 @@ class AudioEngine(context: Context) {
                         catch (e: Exception) { throw java.io.IOException(e.message ?: "解析播放地址失败", e) }
                     } else spec
                 }
-            )
+            ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                // 取地址失败不要让播放器反复重试（否则会一直转圈），直接报错
+                override fun getMinimumLoadableRetryCount(dataType: Int): Int = 1
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                    if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.any { it is PlaybackResolver.ResolveException }) C.TIME_UNSET
+                    else super.getRetryDelayMsFor(loadErrorInfo)
+            })
         )
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
@@ -92,12 +100,13 @@ class AudioEngine(context: Context) {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = publish()
             override fun onPlayerError(error: PlaybackException) {
                 // 取地址失败时，把具体原因（没导入音源 / VIP·版权限制 / 脚本不支持 / 脚本出错）带给用户
+                PlayLog.add("播放器错误 ${error.errorCodeName}：${error.cause?.message}")
                 var reason: String? = null
                 var c: Throwable? = error.cause
                 while (c != null && reason == null) { if (c is PlaybackResolver.ResolveException) reason = c.message; c = c.cause }
                 _errors.tryEmit(reason?.let { "无法播放：$it" } ?: "无法播放该音频（${error.errorCodeName}），已尝试下一首")
                 val n = player.mediaItemCount
-                if (n > 1 && errorStreak < n) {          // 失效/VIP 歌曲自动跳过，避免卡死
+                if (n > 1 && errorStreak < minOf(n - 1, 2)) {     // 最多连跳两首          // 失效/VIP 歌曲自动跳过，避免卡死
                     errorStreak++
                     player.seekTo((player.currentMediaItemIndex + 1) % n, 0L)
                     player.prepare()
@@ -113,7 +122,20 @@ class AudioEngine(context: Context) {
             }
         })
         scope.launch {
+            var since = 0L
+            var item = -1
             while (isActive) {
+                // 保险：同一首歌缓冲超过 70 秒就停下并报错，绝不无限转圈
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady || item != player.currentMediaItemIndex) {
+                    since = now
+                    item = player.currentMediaItemIndex
+                } else if (now - since > 70_000L) {
+                    PlayLog.add("缓冲超过 70 秒，已停止")
+                    player.stop()
+                    _errors.tryEmit("无法播放：加载超时")
+                    publish()
+                }
                 if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) publish()
                 delay(50)
             }

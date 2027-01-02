@@ -32,6 +32,9 @@ import java.io.File
 /** 自定义歌单封面的文件（key = local / fav / 歌单 id） */
 fun coverFile(ctx: Context, key: String) = File(File(ctx.filesDir, "covers"), key.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".jpg")
 
+/** 主页「发现歌单」最多存多少个（存盘用，重启后第一帧就是这些） */
+private const val FEED_KEEP = 80
+
 /** 头像文件名（存在 filesDir 下） */
 const val AVATAR_FILE = "avatar.jpg"
 
@@ -51,6 +54,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             darkTheme = prefs.getBoolean("dark", true),
             traditional = prefs.getBoolean("trad", false),
             lyricFlat = prefs.getBoolean("lyric_flat", false),
+            minimalMode = prefs.getBoolean("minimal", false),
+            flowBg = prefs.getBoolean("flow_bg", false),
             playMode = runCatching { PlayMode.valueOf(prefs.getString("mode", null) ?: "Sequence") }
                 .getOrDefault(PlayMode.Sequence),
             favorites = prefs.getStringSet("fav", emptySet())?.toSet() ?: emptySet(),
@@ -76,10 +81,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var dailyRev = 0
     private var dailySig: String? = cachedDaily?.sig
     private var dailyDay: Long = cachedDaily?.day ?: -1L
+    // 主页往下滑的「发现歌单」：同样必须写在 init 之前（init 里要恢复上次的内容）
+    private var feedJob: Job? = null
+    private var feedPage = 0
+    private var feedMiss = 0
 
     init {
         engine.setPlayMode(_ui.value.playMode)
         syncPlats()
+        restoreFeed()
         refreshSources()
 
         viewModelScope.launch {
@@ -111,7 +121,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 refreshDaily()            // 导入 / 停用 / 删除脚本后，能用的平台变了，主页推荐跟着变（没变就什么都不做）
             }
         }
-        viewModelScope.launch { engine.errors.collect { toast(it, ok = false) } }
+        viewModelScope.launch { engine.errors.collect { msg ->
+            val scripts = LxManager.list().joinToString("\n") { "脚本「${it.name}」" + (it.error?.let { e -> "初始化失败：$e" } ?: "支持 ${it.caps.keys}") }
+            val report = msg + "\n\n" + scripts.ifBlank { "没有导入任何音源脚本" } + "\n\n" + PlayLog.dump()
+            getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("Echo 播放诊断", report))
+            _ui.update { it.copy(playError = report) }
+        } }
         viewModelScope.launch { engine.meta.collect { onMeta(it) } }
     }
 
@@ -306,6 +322,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- 播放
     fun playIndex(i: Int) = engine.playIndex(i)
+    fun closePlayError() = _ui.update { it.copy(playError = null) }
 
     /** 点哪个列表里的歌，就把那个列表设为播放队列，从这首开始 */
     fun play(list: List<Track>, track: Track) {
@@ -474,15 +491,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun todayNumber(): Long = (System.currentTimeMillis() + java.util.TimeZone.getDefault().rawOffset) / 86_400_000L
 
     // ---------------------------------------------------------------- 主页往下滑：不断加载更多歌单 / 专辑
-    private var feedJob: Job? = null
-    private var feedPage = 0
-    private var feedMiss = 0
+    /** 启动时把上次滑出来的「发现歌单」原样放回去（同一天、同一组平台才用）：退出再进来，主页和离开时一样，不会重新刷一遍 */
+    private fun restoreFeed() {
+        val saved = Store.loadFeed(getApplication<Application>()) ?: return
+        val sig = _ui.value.activePlats.joinToString(",")
+        if (saved.day != todayNumber() || saved.sig != sig || saved.lists.isEmpty() || _ui.value.dailyLists.isEmpty()) return
+        feedPage = saved.page
+        _ui.update { it.copy(feed = saved.lists) }
+    }
+
+    private fun saveFeed() {
+        val s = _ui.value
+        if (s.feed.size > FEED_KEEP) return       // 太长就不再更新存盘（存盘里的页数要和内容对得上）
+        val sig = s.activePlats.joinToString(",")
+        Store.saveFeed(getApplication<Application>(), todayNumber(), sig, feedPage, s.feed)
+    }
 
     private fun resetFeed() {
         feedJob?.cancel()
         feedPage = 0
         feedMiss = 0
         _ui.update { if (it.feed.isEmpty() && !it.feedBusy && !it.feedEnd) it else it.copy(feed = emptyList(), feedBusy = false, feedEnd = false) }
+        Store.clearFeed(getApplication<Application>())
     }
 
     /** 主页滑到靠近底部时调用：再取一页。连续两页都取不到才算「到底了」 */
@@ -502,6 +532,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 feedPage = page + 1
                 cur.copy(feed = cur.feed + fresh, feedBusy = false, feedEnd = feedMiss >= 3)
             }
+            saveFeed()
         }
     }
 
@@ -630,7 +661,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val s = _ui.value
         searchKey = searchKeyOf(s, query)
-        val plats = s.activePlats.filter { it in Catalog.searchable }
+        // 和参考软件一样：导入了音源脚本时酷我也一起搜，排在最前
+        val plats = (if (s.scripts.any { it.enabled }) listOf("kw") else emptyList()) + s.activePlats.filter { it in Catalog.searchable }
         val custom = s.sources.filter {
             it.enabled && (it.kind == SourceKind.Api || it.kind == SourceKind.Page) && it.searchTemplate != null
         }
@@ -773,6 +805,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun newId(prefix: String) =
         prefix + java.lang.Long.toString(System.currentTimeMillis(), 36) + java.lang.Long.toString((Math.random() * 1296).toLong(), 36)
 
+    fun openCoverMenu(key: String, title: String, deletable: Boolean) = _ui.update { it.copy(coverMenu = CoverMenuState(key, title, deletable)) }
+    fun closeCoverMenu() = _ui.update { it.copy(coverMenu = null) }
     fun openNewPlaylist(forTrack: String? = null) = _ui.update { it.copy(newPlaylistOpen = true, newPlaylistForTrack = forTrack) }
     fun closeNewPlaylist() = _ui.update { it.copy(newPlaylistOpen = false, newPlaylistForTrack = null) }
     fun openAddSheet(trackId: String) = _ui.update { it.copy(addSheetTrackId = trackId) }
@@ -884,6 +918,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(lyricFlat = flat) }
     }
     fun toggleLyricFlat() = setLyricFlat(!_ui.value.lyricFlat)
+
+    fun setMinimalMode(on: Boolean) {
+        prefs.edit().putBoolean("minimal", on).apply()
+        _ui.update { it.copy(minimalMode = on) }
+    }
+    fun toggleMinimalMode() = setMinimalMode(!_ui.value.minimalMode)
+
+    fun setFlowBg(on: Boolean) {
+        prefs.edit().putBoolean("flow_bg", on).apply()
+        _ui.update { it.copy(flowBg = on) }
+    }
 
     // ---------------------------------------------------------------- 个人资料（昵称 / 头像，默认都是空的，在设置里改）
     fun setUserName(name: String) {

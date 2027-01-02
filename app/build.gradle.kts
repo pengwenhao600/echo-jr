@@ -20,8 +20,8 @@ android {
         applicationId = "com.echo.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.0.13"
+        versionCode = 21
+        versionName = "1.0.17"
     }
 
     signingConfigs {
@@ -79,8 +79,6 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.17.0")
 
-    // 自定义音源（LX 协议脚本）的 JS 沙箱
-    implementation("app.cash.quickjs:quickjs-android:0.9.2")
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
 

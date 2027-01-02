@@ -1,5 +1,8 @@
 package com.echo.music.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -40,14 +43,17 @@ fun CoverArt(
         LaunchedEffect(track.id) { loaded = CoverLoader.load(ctx, track) }
     }
     val art = track?.artwork ?: loaded
+    // 第一帧就有封面（内存缓存）= 直接显示；封面是稍后才读出来的（磁盘 / 网络）= 从占位图淡入，不会「啪」地跳出来
+    val fade by animateFloatAsState(if (art != null) 1f else 0f, tween(220), label = "coverFade")
     Box(modifier.clip(shape)) {
-        if (art != null) {
-            Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
+        if (fade < 0.999f) {
             // 封面还没加载出来 / 没有封面：统一显示应用图标里的音符
             Box(Modifier.fillMaxSize().background(Color(0xFFEDEDF0)), contentAlignment = Alignment.Center) {
                 Image(painterResource(R.drawable.ic_note_glyph), null, Modifier.fillMaxSize(0.5f), contentScale = ContentScale.Fit)
             }
+        }
+        if (art != null) {
+            Image(art, null, Modifier.fillMaxSize().graphicsLayer { alpha = fade }, contentScale = ContentScale.Crop)
         }
     }
 }

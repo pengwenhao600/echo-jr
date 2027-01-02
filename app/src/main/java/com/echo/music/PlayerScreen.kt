@@ -13,6 +13,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,7 +46,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,8 +72,12 @@ import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.echo.music.ui.ChineseConv
+import com.echo.music.ui.FlowBackground
+import com.echo.music.ui.MinimalChrome
+import com.echo.music.ui.minimalFade
 import com.echo.music.ui.CircleButton
 import com.echo.music.ui.CoverArt
+import com.echo.music.ui.DragSheet
 import com.echo.music.ui.Ic
 import com.echo.music.ui.LyricsView
 import com.echo.music.ui.PlayPauseIcon
@@ -87,7 +100,7 @@ private const val LYRIC_RECESS_Y = -20f
  * 切换深浅色时整页做 3D 物理陷落：rotationX 0→15、cameraDistance 8→12、scale 1→0.85，spring(0.8, 150)。
  */
 @Composable
-fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
+fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp, chrome: MinimalChrome) {
     val track = ui.currentTrack ?: return
     val dark = ui.darkTheme
 
@@ -117,6 +130,10 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
     val recess by animateFloatAsState(if (ui.lyricFlat) 0f else LYRIC_RECESS_Y, Springs.fall(), label = "recess")
 
     var menuOpen by remember { mutableStateOf(false) }
+    // 极简模式：菜单开着的时候别开始倒计时；关掉极简模式时，各处 minimalFade 直接不生效
+    val minimal = ui.minimalMode
+    SideEffect { chrome.hold = menuOpen }
+    DisposableEffect(Unit) { onDispose { chrome.hold = false } }
 
     // 专辑大图模式：双击封面 → 封面弹簧放大到正中间，下面只留两行滚动歌词；点歌词/封面 → 缩回左上角，恢复原样。
     // 用带轻微回弹的弹簧（阻尼 0.68）：放大时"鼓"一下，缩回时"弹"回去。
@@ -147,13 +164,18 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
         ) {
             // ---------- 背景：取色重度模糊 + 遮罩（深色 40% 黑 / 浅色白雾） ----------
             Box(Modifier.fillMaxSize()) {
-                CoverArt(
-                    shown,
-                    Modifier.fillMaxSize()
-                        .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
-                        .blur(80.dp, BlurredEdgeTreatment.Unbounded),
-                    RectangleShape
-                )
+                if (ui.flowBg) {
+                    // 设置里开了「背景流光」：封面主色打底，上面是缓慢流动的光斑
+                    FlowBackground(shown.seed, Modifier.fillMaxSize())
+                } else {
+                    CoverArt(
+                        shown,
+                        Modifier.fillMaxSize()
+                            .graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
+                            .blur(80.dp, BlurredEdgeTreatment.Unbounded),
+                        RectangleShape
+                    )
+                }
                 Box(Modifier.fillMaxSize().background(mix(Color.Black.copy(alpha = 0.4f), Color.White.copy(alpha = 0.66f), lf)))
                 Box(
                     Modifier.fillMaxSize().background(
@@ -186,7 +208,8 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
                 val aa = albumAnim
                 val ac = aa.coerceIn(0f, 1f)
                 BoxWithConstraints(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp)
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 20.dp).padding(top = 16.dp, bottom = 4.dp)
                         .height(lerpDp(80.dp, bigSize + 70.dp, aa).coerceAtLeast(0.dp))
                 ) {
                     val coverSize = lerpDp(80.dp, bigSize, aa).coerceAtLeast(0.dp)
@@ -265,6 +288,7 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
                 }
 
                 // ---------- 波浪进度条 ----------
+                Column(Modifier.fillMaxWidth().minimalFade(chrome, minimal)) {
                 WaveSeekBar(
                     progress = ui.progress,
                     waveFrac = 1f,
@@ -280,10 +304,11 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
                     Text(fmt(ui.durationMs), color = ink.copy(alpha = 0.55f), fontSize = 13.sp, maxLines = 1)
                 }
                 Spacer(Modifier.height(8.dp))
+                }
 
                 // ---------- 控制区（深色形态，浅色不变） ----------
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    Modifier.fillMaxWidth().minimalFade(chrome, minimal).padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -314,35 +339,23 @@ fun PlayerScreen(ui: AppUiState, vm: AppViewModel, bottomReserve: Dp) {
                 Spacer(Modifier.height(bottomReserve))
             }
 
-            // ---------- 右上角菜单 ----------
-            if (menuOpen) {
-                Box(
-                    Modifier.fillMaxSize().clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null
-                    ) { menuOpen = false }
-                )
-            }
-            AnimatedVisibility(
-                visible = menuOpen,
-                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 60.dp, end = 20.dp),
-                enter = scaleIn(spring(dampingRatio = 0.7f, stiffness = 500f), transformOrigin = TransformOrigin(1f, 0f)) +
-                    fadeIn(spring(stiffness = 600f)),
-                exit = scaleOut(spring(dampingRatio = 1f, stiffness = 600f), transformOrigin = TransformOrigin(1f, 0f)) +
-                    fadeOut(spring(stiffness = 600f))
+            // ---------- 右上角 ⋯ 菜单：可拖动的底部面板（半屏 ↔ 近全屏，往下拉/甩 = 收起），背景压暗 ----------
+            DragSheet(
+                open = menuOpen,
+                onDismiss = { menuOpen = false },
+                maxHeight = maxHeight,
+                topGap = statusTop + 8.dp,
+                color = mix(Color(0xFF2C2C2E), Color.White, lf),
+                ink = ink,
+                title = "更多选项",
+                onPresentChange = { chrome.sheetUp = it },
             ) {
-                Column(
-                    Modifier.width(220.dp)
-                        .shadow(20.dp, RoundedCornerShape(24.dp))
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(mix(Color(0xFF2C2C2E), Color.White, lf))
-                        .padding(8.dp)
-                ) {
-                    MenuItem(if (dark) "切换为浅色模式" else "切换为深色模式", ink) { menuOpen = false; vm.toggleDark() }
-                    MenuItem(if (ui.traditional) "切换为简体" else "切换为繁体", ink) { menuOpen = false; vm.toggleTraditional() }
-                    MenuItem("歌词样式：${if (ui.lyricFlat) "平面" else "凹陷"}", ink) { vm.toggleLyricFlat() }
-                    MenuItem("播放模式：${ui.playMode.label}", ink) { vm.cyclePlayMode() }
-                    MenuItem("横屏模式", ink) { menuOpen = false; vm.setLandscape(true) }
-                }
+                SheetRow("深色模式", if (dark) "开" else "关", ink) { menuOpen = false; vm.toggleDark() }
+                SheetRow("歌词文字", if (ui.traditional) "繁体" else "简体", ink) { menuOpen = false; vm.toggleTraditional() }
+                SheetRow("歌词样式", if (ui.lyricFlat) "平面" else "凹陷", ink) { vm.toggleLyricFlat() }
+                SheetRow("播放模式", ui.playMode.label, ink) { vm.cyclePlayMode() }
+                SheetRow("极简模式", if (ui.minimalMode) "开" else "关", ink) { menuOpen = false; vm.toggleMinimalMode() }
+                SheetRow("横屏模式", "", ink) { menuOpen = false; vm.setLandscape(true) }
             }
         }
     }
@@ -391,15 +404,17 @@ private fun TwoLineLyrics(
     }
 }
 
+/** 面板里的一行：左边是功能名，右边是当前状态 */
 @Composable
-private fun MenuItem(text: String, ink: Color, onClick: () -> Unit) {
-    Box(
-        Modifier.fillMaxWidth().height(48.dp)
-            .pressable(0.95f, haptic = true) { onClick() }
-            .clip(RoundedCornerShape(16.dp))      // 24 − 8 = 16 同心
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.CenterStart
+private fun SheetRow(title: String, value: String, ink: Color, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(56.dp)
+            .pressable(0.97f, haptic = true) { onClick() }
+            .clip(RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+        if (value.isNotEmpty()) Text(value, color = ink.copy(alpha = 0.55f), fontSize = 15.sp, maxLines = 1)
     }
 }

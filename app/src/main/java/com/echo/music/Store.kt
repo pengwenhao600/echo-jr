@@ -96,42 +96,74 @@ object Store {
 
     private fun dailyFile(ctx: Context) = File(ctx.filesDir, "daily.json")
 
+    private fun dailyListsFromJson(arr: JSONArray): List<DailyList> = (0 until arr.length()).mapNotNull { i ->
+        runCatching {
+            val l = arr.optJSONObject(i) ?: return@runCatching null
+            if (!l.has("rawId")) return@runCatching null        // 旧版缓存没有歌单 ID，点开取不到歌：丢掉，主页会重新取
+            val ta = l.optJSONArray("tracks") ?: JSONArray()
+            val tr = (0 until ta.length()).mapNotNull { j -> runCatching { ta.optJSONObject(j)?.let(::trackFromJson) }.getOrNull() }
+            if (tr.isEmpty()) null else DailyList(
+                l.optString("id"), l.optString("name"), l.optString("plat"), tr,
+                l.optString("kind", "playlist"), l.optString("rawId"), l.optString("cover").ifBlank { null }, l.optInt("count", 0), l.optString("desc")
+            )
+        }.getOrNull()
+    }
+
+    private fun dailyListsToJson(lists: List<DailyList>): JSONArray = JSONArray().also { arr ->
+        lists.forEach { l ->
+            arr.put(JSONObject().put("id", l.id).put("name", l.name).put("plat", l.plat)
+                .put("kind", l.kind).put("rawId", l.rawId).put("count", l.count).put("cover", l.coverUrl ?: "").put("desc", l.desc)
+                .put("tracks", JSONArray().also { a -> l.tracks.forEach { a.put(trackToJson(it)) } }))
+        }
+    }
+
     fun loadDaily(ctx: Context): Daily? = synchronized(lock) {
         runCatching {
             val f = dailyFile(ctx)
             if (!f.exists()) return@runCatching null
             val o = JSONObject(f.readText())
-            val arr = o.optJSONArray("lists") ?: JSONArray()       // 旧版本存的是平铺的 tracks：读出来 lists 为空，主页会重新取一次
-            val lists = (0 until arr.length()).mapNotNull { i ->
-                runCatching {
-                    val l = arr.optJSONObject(i) ?: return@runCatching null
-                    if (!l.has("rawId")) return@runCatching null        // 旧版缓存没有歌单 ID，点开取不到歌：丢掉，主页会重新取
-                    val ta = l.optJSONArray("tracks") ?: JSONArray()
-                    val tr = (0 until ta.length()).mapNotNull { j -> runCatching { ta.optJSONObject(j)?.let(::trackFromJson) }.getOrNull() }
-                    if (tr.isEmpty()) null else DailyList(
-                        l.optString("id"), l.optString("name"), l.optString("plat"), tr,
-                        l.optString("kind", "playlist"), l.optString("rawId"), l.optString("cover").ifBlank { null }, l.optInt("count", 0), l.optString("desc")
-                    )
-                }.getOrNull()
-            }
-            Daily(o.optLong("day"), o.optString("sig"), lists)
+            // 旧版本存的是平铺的 tracks：读出来 lists 为空，主页会重新取一次
+            Daily(o.optLong("day"), o.optString("sig"), dailyListsFromJson(o.optJSONArray("lists") ?: JSONArray()))
         }.getOrNull()
     }
 
     fun saveDaily(ctx: Context, day: Long, sig: String, lists: List<DailyList>) {
         val app = ctx.applicationContext
         val json = runCatching {
-            JSONObject().put("day", day).put("sig", sig).put("lists", JSONArray().also { arr ->
-                lists.forEach { l ->
-                    arr.put(JSONObject().put("id", l.id).put("name", l.name).put("plat", l.plat)
-                        .put("kind", l.kind).put("rawId", l.rawId).put("count", l.count).put("cover", l.coverUrl ?: "").put("desc", l.desc)
-                        .put("tracks", JSONArray().also { a -> l.tracks.forEach { a.put(trackToJson(it)) } }))
-                }
-            }).toString()
+            JSONObject().put("day", day).put("sig", sig).put("lists", dailyListsToJson(lists)).toString()
         }.getOrNull() ?: return
         writer.execute {
             synchronized(lock) { runCatching { dailyFile(app).writeText(json) } }
         }
+    }
+
+    // ---- 主页往下滑出来的「发现歌单」（和每日推荐同一天、同一组平台才会被用上）
+    class Feed(val day: Long, val sig: String, val page: Int, val lists: List<DailyList>)
+
+    private fun feedFile(ctx: Context) = File(ctx.filesDir, "feed.json")
+
+    fun loadFeed(ctx: Context): Feed? = synchronized(lock) {
+        runCatching {
+            val f = feedFile(ctx)
+            if (!f.exists()) return@runCatching null
+            val o = JSONObject(f.readText())
+            Feed(o.optLong("day"), o.optString("sig"), o.optInt("page"), dailyListsFromJson(o.optJSONArray("lists") ?: JSONArray()))
+        }.getOrNull()
+    }
+
+    fun saveFeed(ctx: Context, day: Long, sig: String, page: Int, lists: List<DailyList>) {
+        val app = ctx.applicationContext
+        val json = runCatching {
+            JSONObject().put("day", day).put("sig", sig).put("page", page).put("lists", dailyListsToJson(lists)).toString()
+        }.getOrNull() ?: return
+        writer.execute {
+            synchronized(lock) { runCatching { feedFile(app).writeText(json) } }
+        }
+    }
+
+    fun clearFeed(ctx: Context) {
+        val app = ctx.applicationContext
+        writer.execute { synchronized(lock) { runCatching { feedFile(app).delete() } } }
     }
 
     private fun playlistFromJson(o: JSONObject): Playlist? {
@@ -157,6 +189,9 @@ object Store {
         .put("src", t.sourceId ?: "")
         .put("local", t.local).put("alb", t.localAlbumId)
         .put("plat", t.plat ?: "").put("pid", t.platId ?: "")
+        .put("durationMs", t.durationMs).put("albumName", t.albumName)
+        .put("albumId", t.albumId ?: "").put("albumMid", t.albumMid ?: "")
+        .put("lxMeta", JSONObject(t.lxMeta)).put("lxHashes", JSONObject(t.lxHashes))
 
     internal fun trackFromJson(o: JSONObject): Track? {
         val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
@@ -186,6 +221,12 @@ object Store {
             localAlbumId = o.optLong("alb", 0L),
             plat = plat,
             platId = platId,
+            durationMs = o.optLong("durationMs", 0L).coerceAtLeast(0L),
+            albumName = o.optString("albumName", ""),
+            albumId = o.optString("albumId", "").ifBlank { null },
+            albumMid = o.optString("albumMid", "").ifBlank { null },
+            lxMeta = o.optJSONObject("lxMeta")?.let { json -> buildMap { json.keys().forEach { k -> put(k, json.optString(k)) } } } ?: emptyMap(),
+            lxHashes = o.optJSONObject("lxHashes")?.let { json -> buildMap { json.keys().forEach { k -> put(k, json.optString(k)) } } } ?: emptyMap(),
         )
     }
 }

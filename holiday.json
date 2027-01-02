@@ -1,7 +1,7 @@
 {
-  "switch": "on",
-  "from": "2026-12-25",
-  "to": "2027-02-06",
+  "switch": "auto",
+  "from": "12-25",
+  "to": "01-02",
   "effect": "snow",
   "name": "圣诞节",
   "greeting": "圣诞快乐 🎄",

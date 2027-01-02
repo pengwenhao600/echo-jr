@@ -3,6 +3,7 @@ package com.echo.music
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -88,10 +89,11 @@ fun TrackRow(
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,       // 不为空 = 行尾多一个 ✕（搜索页"最近播放"里用来单条移除）
     onLongPress: (() -> Unit)? = null,    // 不为空 = 长按进入多选
+    badge: String? = null,                // 不为空 = 卡片右下角显示这首歌是哪个音源搜到的
 ) {
     val e = LocalEcho.current
     val hl = if (e.dark) track.seed.lighten(0.45f) else track.seed.darken(0.2f)
-    Row(
+    Box(
         modifier
             .fillMaxWidth()
             .then(
@@ -100,9 +102,8 @@ fun TrackRow(
             )
             .clip(RoundedCornerShape(20.dp))
             .background(e.surface)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
+    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         CoverArt(track, Modifier.size(52.dp), RoundedCornerShape(12.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -124,6 +125,19 @@ fun TrackRow(
             CircleButton(Ic.Close, onRemove, size = 40.dp, iconSize = 16.dp, bg = Color.Transparent, tint = e.sub)
         }
     }
+    if (badge != null) {
+        Text(
+            badge, color = e.sub, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 10.dp, bottom = 3.dp)
+                .widthIn(max = 110.dp)
+                .clip(RoundedCornerShape(50))
+                .background(e.text.copy(alpha = 0.08f))
+                .padding(horizontal = 6.dp)
+        )
+    }
+    }
 }
 
 @Composable
@@ -141,7 +155,6 @@ fun HomeScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp, holidayGreeting:
     val library = remember(ui.pool, ui.sources) { ui.library }
     val tracks = remember(library) { library.filter { !it.local } }
     val local = remember(library) { library.filter { it.local } }
-    val favs = remember(library, ui.favorites) { library.filter { it.id in ui.favorites } }
     // 歌单：只有从链接里导入的歌单（没有任何自动推荐内容）
     val lists = remember(ui.pool, ui.sources, ui.playlists) {
         ui.playlists.filter { it.kind == PlaylistKind.Imported }
@@ -163,11 +176,8 @@ fun HomeScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp, holidayGreeting:
         PlatLinks.interleave((if (dl.size > 1) dl.drop(1) else dl).map { it.tracks.take(5) }).distinctBy { it.id }.take(15)
     }
 
-    // 顶部快捷格子：我喜欢的、本地音乐、自己的歌单、导入的歌单，最多 6 个
+    // 顶部快捷格子：本地音乐、自己的歌单、导入的歌单，最多 6 个（「我喜欢的」只在音乐库里，主页不放）
     val tiles = ArrayList<Tile>()
-    if (favs.isNotEmpty()) tiles += Tile("fav", "我喜欢的", favs.first(), Ic.Heart, ui.coverRevs["fav"]) {
-        vm.navigate(Screen.Library); vm.setLibraryPage(LibraryPage.Favorites)
-    }
     if (local.isNotEmpty()) tiles += Tile("local", "本地音乐", local.first(), Ic.Note, ui.coverRevs["local"]) {
         vm.navigate(Screen.Library); vm.setLibraryPage(LibraryPage.Local)
     }

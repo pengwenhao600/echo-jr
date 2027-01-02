@@ -116,18 +116,30 @@ data class Track(
     val localAlbumId: Long = 0L,
     val plat: String? = null,            // 音源脚本里的平台键（LX 协议：wy / tx / kg / kw / mg）；只有靠脚本取播放地址的曲目才有
     val platId: String? = null,          // 平台内歌曲 ID，播放时交给音源脚本
+    val durationMs: Long = 0L,           // 完整歌曲时长；LX 的 interval 需要 mm:ss
+    val albumName: String = "",         // LX musicInfo.albumName
+    val albumId: String? = null,         // 平台专辑 ID
+    val albumMid: String? = null,        // QQ 音乐专辑 mid
+    val lxMeta: Map<String, String> = emptyMap(), // 平台特有 LX 字段（hash、strMediaMid 等）
+    val lxHashes: Map<String, String> = emptyMap(), // 各音质对应 hash（例如酷狗）
 ) {
-    fun toMediaItem(): MediaItem = MediaItem.Builder()
-        .setMediaId(id)
-        .setUri(url)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
-        .build()
+    fun toMediaItem(): MediaItem {
+        // echo:// 只作为播放器内部的解析占位符。把原曲目一并登记，解析播放 URL 时
+        // 必须把同一份完整歌曲信息交给 LX 脚本，不能只凭 platform/id 重建空曲目。
+        val playbackUri = if (url.startsWith("echo://", ignoreCase = true)) PlaybackResolver.register(this) else url
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(playbackUri)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
+            .build()
+    }
 }
 
 data class ToastMsg(val seq: Int, val text: String, val ok: Boolean = true)
 
 /** 单向数据流的唯一 UI 状态 */
 data class AppUiState(
+    val playError: String? = null,       // 播放失败的诊断内容，非空时弹窗显示
     val currentScreen: Screen = Screen.Home,
     val isPlaying: Boolean = false,
     val currentTrack: Track? = null,
@@ -149,6 +161,8 @@ data class AppUiState(
     val darkTheme: Boolean = true,       // 全局深色/浅色（只换背景与文字对比色，组件形态不变）
     val traditional: Boolean = false,
     val lyricFlat: Boolean = false,      // 播放页歌词样式：false = 凹陷（右侧沉下去），true = 平面
+    val minimalMode: Boolean = false,    // 极简模式：播放页 6 秒没操作，除了歌词什么都慢慢淡出（手一碰屏幕再慢慢回来）
+    val flowBg: Boolean = false,         // 背景流光：播放页背景 = 封面主色 + 缓慢流动的光斑（设置里开关）
     val playMode: PlayMode = PlayMode.Sequence,
     val landscape: Boolean = false,      // 播放页横屏模式（只在 Screen.Player 下有效，离开播放页自动退出）
     val userName: String = "",          // 侧边栏昵称，默认为空（在设置里自己改）
@@ -184,6 +198,7 @@ data class AppUiState(
     val coverRevs: Map<String, Int> = emptyMap(),   // 自定义封面版本号（key = local / fav / 歌单 id）
     val openPlaylistId: String? = null,
     val addSheetTrackId: String? = null,      // 不为空 = 显示「添加到歌单」面板
+    val coverMenu: CoverMenuState? = null,   // 音乐库里长按某一项弹出的菜单（换封面 / 恢复默认 / 删除）；弹窗画在最外层，盖住底部胶囊
     val newPlaylistOpen: Boolean = false,
     val newPlaylistForTrack: String? = null,  // 新建完歌单后顺便把这首加进去
     val addFlash: Int = 0,                    // 每成功加入一次歌单 +1，播放页的加号据此播放 十字→对勾→绿→灰 动画
@@ -255,3 +270,6 @@ fun trackFromUrl(url: String): Track {
         imported = true,
     )
 }
+
+/** 长按菜单对应的对象：key = local / fav / 歌单 id（同时也是自定义封面的 key）；deletable = 可以删除（歌单） */
+data class CoverMenuState(val key: String, val title: String, val deletable: Boolean)

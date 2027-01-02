@@ -29,8 +29,8 @@
 -keep class com.echo.music.LyricWord { *; }
 -keep class com.echo.music.AppUiState { *; }
 
-# ---------- QuickJS（JNI 按名字回调，不能混淆）+ 暴露给脚本的宿主接口 ----------
--keep class app.cash.quickjs.** { *; }
+# ---------- 暴露给音源脚本（WebView）的宿主接口 ----------
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
 -keep interface com.echo.music.LxHost { *; }
 -keep class com.echo.music.LxHostImpl { *; }
 

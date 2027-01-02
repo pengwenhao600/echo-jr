@@ -1,10 +1,13 @@
 package com.echo.music
 
-import androidx.compose.ui.window.Dialog
 import com.echo.music.ui.pressableLong
 import com.echo.music.holiday.snowBackground
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import com.echo.music.ui.blockTouches
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.animation.core.Animatable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,10 +88,6 @@ fun LibraryScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
     val page = ui.libraryPage
     BackHandler(enabled = page != LibraryPage.None) { vm.setLibraryPage(LibraryPage.None) }
 
-    // 长按歌单卡片 → 出现「删除」；3 秒不点自动收回
-    var armedId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(armedId) { if (armedId != null) { delay(3000); armedId = null } }
-
     // 进「我喜欢的」「本地音乐」「歌单」= 新页面从右边滑进来、音乐库首页往左退一点；返回时反过来（类似 iOS 的 Apple Music 推入/弹出）
     AnimatedContent(
         targetState = page to (if (page == LibraryPage.Playlist) ui.openPlaylistId else null),
@@ -113,25 +113,7 @@ fun LibraryScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
                     .map { it to it.trackIds.mapNotNull { id -> byId[id] } }
                     .filter { (p, tr) -> p.kind == PlaylistKind.User || tr.isNotEmpty() }
             }
-            // 「我喜欢的」换封面：放在列表外面，列表滚动时不会丢掉选图结果
-            val favCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-                if (uri != null) vm.setCover("fav", uri)
-            }
-            fun pickFavCover() = favCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            var favMenu by remember { mutableStateOf(false) }
-            if (favMenu) Dialog(onDismissRequest = { favMenu = false }) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(e.bg).padding(8.dp)) {
-                    listOf<Pair<String, () -> Unit>>(
-                        "换一张" to { pickFavCover() },
-                        "恢复默认" to { vm.clearCover("fav") },
-                    ).forEach { (label, action) ->
-                        Box(
-                            Modifier.fillMaxWidth().height(52.dp).pressable(0.96f) { favMenu = false; action() },
-                            contentAlignment = Alignment.Center
-                        ) { Text(label, color = e.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
+            // 长按任意一项（本地音乐 / 我喜欢的 / 每一个歌单）→ 弹出菜单（画在最外层，见 CoverMenuHost）
             LazyColumn(
                 Modifier.fillMaxSize().statusBarsPadding(),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomPad),
@@ -144,16 +126,17 @@ fun LibraryScreen(ui: AppUiState, vm: AppViewModel, bottomPad: Dp) {
                         CircleButton(Ic.Plus, { vm.openNewPlaylist() }, haptic = true)
                     }
                 }
-                item(key = "local") { EntryCard(Ic.Note, "本地音乐", local.size, "local", ui.coverRevs["local"]) { vm.setLibraryPage(LibraryPage.Local) } }
+                item(key = "local") { EntryCard(Ic.Note, "本地音乐", local.size, "local", ui.coverRevs["local"],
+                    onLongClick = { vm.openCoverMenu("local", "本地音乐", false) }
+                ) { vm.setLibraryPage(LibraryPage.Local) } }
                 item(key = "favs") { EntryCard(Ic.Heart, "我喜欢的", favs.size, "fav", ui.coverRevs["fav"],
-                    onLongClick = { if (ui.coverRevs["fav"] != null) favMenu = true else pickFavCover() }
+                    onLongClick = { vm.openCoverMenu("fav", "我喜欢的", false) }
                 ) { vm.setLibraryPage(LibraryPage.Favorites) } }
                 items(shown, key = { it.first.id }) { (pl, tr) ->
                     PlaylistCard(
-                        playlist = pl, first = tr.firstOrNull(), coverRev = ui.coverRevs[pl.id], count = tr.size, armed = armedId == pl.id,
-                        onOpen = { armedId = null; vm.openPlaylist(pl.id) },
-                        onArm = { armedId = pl.id },
-                        onDelete = { armedId = null; vm.deletePlaylist(pl.id) },
+                        playlist = pl, first = tr.firstOrNull(), coverRev = ui.coverRevs[pl.id], count = tr.size,
+                        onOpen = { vm.openPlaylist(pl.id) },
+                        onLongClick = { vm.openCoverMenu(pl.id, pl.name, true) },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -213,7 +196,73 @@ private fun EntryCard(icon: Ic, title: String, count: Int, coverKey: String, cov
     }
 }
 
-/** 歌单卡片：封面取第一首；点按进入，长按出现「删除」（点它才真正删歌单） */
+/**
+ * 音乐库长按菜单：放在应用最外层（在底部胶囊之上），所以压暗背景会盖住胶囊，弹窗也不会和胶囊重叠。
+ * 背景压暗 + 弹簧弹出；收起时缩回去（和「新建歌单」弹窗同一套动画）。选图器也在这里。
+ */
+@Composable
+fun CoverMenuHost(ui: AppUiState, vm: AppViewModel) {
+    val e = LocalEcho.current
+    val menu = ui.coverMenu
+    // 用哪个 key 选图由 pickKey 记着（选图时应用可能被系统回收，所以要能保存）
+    var pickKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val k = pickKey
+        if (uri != null && k != null) vm.setCover(k, uri)
+        pickKey = null
+    }
+    // 收起动画播放期间 menu 已经是 null，所以记住最后一次的内容
+    var last by remember { mutableStateOf<CoverMenuState?>(null) }
+    SideEffect { if (menu != null) last = menu }
+    val shown = menu ?: last
+    val frac = remember { Animatable(0f) }
+    LaunchedEffect(menu != null) { frac.animateTo(if (menu != null) 1f else 0f, spring(dampingRatio = 0.7f, stiffness = 400f)) }
+    if (shown == null || (menu == null && frac.value < 0.005f)) return
+    BackHandler(enabled = menu != null) { vm.closeCoverMenu() }
+
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color.Black.copy(alpha = (0.55f * frac.value).coerceIn(0f, 0.55f)))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.closeCoverMenu() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier.padding(horizontal = 40.dp).fillMaxWidth()
+                .graphicsLayer {
+                    val sc = 0.88f + 0.12f * frac.value
+                    scaleX = sc; scaleY = sc
+                    alpha = frac.value.coerceIn(0f, 1f)
+                }
+                .clip(RoundedCornerShape(28.dp))
+                .background(if (e.dark) Color(0xFF1C1C1E) else Color.White)
+                .blockTouches()
+                .padding(8.dp)
+        ) {
+            Text(
+                shown.title, color = e.sub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+            val custom = ui.coverRevs[shown.key] != null
+            val rows = ArrayList<Triple<String, Color, () -> Unit>>()
+            rows += Triple(if (custom) "换一张封面" else "选择封面", e.text, {
+                pickKey = shown.key
+                coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            })
+            if (custom) rows += Triple("恢复默认封面", e.text, { vm.clearCover(shown.key) })
+            if (shown.deletable) rows += Triple("删除歌单", Palette.heart, { vm.deletePlaylist(shown.key) })
+            rows.forEach { (label, color, action) ->
+                Box(
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .pressable(0.96f, haptic = true) { vm.closeCoverMenu(); action() }
+                        .clip(RoundedCornerShape(20.dp)),
+                    contentAlignment = Alignment.Center
+                ) { Text(label, color = color, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+/** 歌单卡片：封面取第一首（或自己选的封面）；点按进入，长按弹出菜单（换封面 / 恢复默认 / 删除） */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistCard(
@@ -221,13 +270,12 @@ private fun PlaylistCard(
     first: Track?,
     coverRev: Int?,
     count: Int,
-    armed: Boolean,
     onOpen: () -> Unit,
-    onArm: () -> Unit,
-    onDelete: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val e = LocalEcho.current
+    val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, Springs.press(), label = "plCard")
@@ -235,7 +283,14 @@ private fun PlaylistCard(
         modifier.fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(24.dp))
-            .combinedClickable(interactionSource = src, indication = null, onLongClick = onArm, onClick = onOpen)
+            .combinedClickable(
+                interactionSource = src, indication = null,
+                onLongClick = {
+                    feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+                onClick = onOpen
+            )
             .background(e.surface).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -252,17 +307,8 @@ private fun PlaylistCard(
             Spacer(Modifier.height(2.dp))
             Text("$count 首", color = e.sub, fontSize = 13.sp, maxLines = 1)
         }
-        if (armed) {
-            Box(
-                Modifier.height(40.dp).pressable(0.92f, haptic = true) { onDelete() }
-                    .clip(RoundedCornerShape(20.dp)).background(Palette.heart).padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("删除", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
-            Spacer(Modifier.width(4.dp))
-        } else {
-            EIcon(Ic.Chevron, e.sub, size = 18.dp)
-            Spacer(Modifier.width(6.dp))
-        }
+        EIcon(Ic.Chevron, e.sub, size = 18.dp)
+        Spacer(Modifier.width(6.dp))
     }
 }
 
@@ -322,7 +368,7 @@ private fun PlaylistPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                if (coverKey != "fav") CoverHeader(coverKey, ui.coverRevs[coverKey], null, emptyIcon, vm)
+                if (coverKey != "fav" && coverKey != "local") CoverHeader(coverKey, ui.coverRevs[coverKey], null, emptyIcon, vm)
                 if (emptyAction != null) {
                     Spacer(Modifier.height(20.dp))
                     Box(
@@ -357,7 +403,7 @@ private fun PlaylistPage(
             ) {
                 item(key = "cover") {
                     Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = Alignment.Center) {
-                        if (coverKey != "fav") CoverHeader(coverKey, ui.coverRevs[coverKey], tracks.firstOrNull(), emptyIcon, vm)
+                        if (coverKey != "fav" && coverKey != "local") CoverHeader(coverKey, ui.coverRevs[coverKey], tracks.firstOrNull(), emptyIcon, vm)
                     }
                 }
                 itemsIndexed(tracks, key = { _, t -> t.id }) { _, t ->
